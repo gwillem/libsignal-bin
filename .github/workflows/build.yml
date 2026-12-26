@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Create a GitHub Release after both platforms build
+        description: Create a GitHub Release after all platforms build
         type: boolean
         default: false
 
@@ -21,6 +21,9 @@ jobs:
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-musl
             platform: linux-amd64
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            platform: linux-arm64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -76,9 +79,10 @@ jobs:
         working-directory: dist
         run: |
           cmp darwin-arm64.h linux-amd64.h
+          cmp darwin-arm64.h linux-arm64.h
           mv linux-amd64.h libsignal-ffi.h
-          rm darwin-arm64.h
-          for platform in darwin-arm64 linux-amd64; do
+          rm darwin-arm64.h linux-arm64.h
+          for platform in darwin-arm64 linux-amd64 linux-arm64; do
             ar t "libsignal_ffi-$platform.a" > members
             test -s members
           done

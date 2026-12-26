@@ -6,7 +6,8 @@ Static [libsignal](https://github.com/signalapp/libsignal) FFI archives for
 
 Each new release contains the upstream C header `libsignal-ffi.h`,
 `libsignal_ffi-darwin-arm64.a` (macOS 14+), `libsignal_ffi-linux-amd64.a`
-(musl), and `SHA256SUMS`. Consumers can use `make deps-download` in signal-go.
+(musl),
+`libsignal_ffi-linux-arm64.a` (GNU/Linux, glibc), and `SHA256SUMS`. Consumers can use `make deps-download` in signal-go.
 
 ## Release procedure
 
@@ -26,6 +27,6 @@ Each new release contains the upstream C header `libsignal-ffi.h`,
 3. After testing the artifacts and confirming authorization to publish, verify
    that main still points to the tested commit and that the release is absent.
    Run `gh workflow run build.yml --ref main -f publish=true`. Watch that run
-   by ID. Verify all four assets with `gh release view "$(cut -d' ' -f1 libsignal.lock)"`.
+   by ID. Verify all five assets with `gh release view "$(cut -d' ' -f1 libsignal.lock)"`.
    The workflow creates a new release and will fail on an existing release.
 4. Verify the published download and tests in signal-go before distributing it.
