@@ -1,106 +1,98 @@
 name: Build libsignal FFI
-
 on:
   workflow_dispatch:
     inputs:
-      libsignal_version:
-        description: "libsignal version tag (e.g., v0.87.0)"
-        required: true
+      publish:
+        description: Create a GitHub Release after both platforms build
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 jobs:
   build:
     strategy:
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
-            artifact: libsignal_ffi-darwin-arm64.a
-            gen_header: true
-          - os: ubuntu-latest
+            platform: darwin-arm64
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-musl
-            artifact: libsignal_ffi-linux-amd64.a
-            gen_header: false
-
+            platform: linux-amd64
     runs-on: ${{ matrix.os }}
-
     steps:
-      - name: Install musl tools (Linux only)
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch and verify upstream release
+        run: |
+          read -r tag commit < libsignal.lock
+          git clone --depth 1 --branch "$tag" https://github.com/signalapp/libsignal.git
+          test "$(git -C libsignal rev-parse HEAD)" = "$commit"
+      - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update && sudo apt-get install -y musl-tools protobuf-compiler
-          sudo ln -sf /usr/bin/g++ /usr/bin/x86_64-linux-musl-g++
-
-      - name: Install protobuf (macOS only)
+          sudo apt-get update
+          sudo apt-get install -y musl-tools protobuf-compiler libprotobuf-dev libclang-dev
+      - name: Install macOS dependencies
         if: runner.os == 'macOS'
         run: brew install protobuf
-
-      - name: Install Rust nightly
-        run: |
-          rustup install nightly
-          rustup target add --toolchain nightly ${{ matrix.target }}
-
-      - name: Install cbindgen
-        if: matrix.gen_header
-        run: cargo install cbindgen
-
-      - name: Clone libsignal
-        run: git clone --depth 1 --branch ${{ inputs.libsignal_version }} https://github.com/signalapp/libsignal.git
-
-      - name: Build libsignal_ffi
-        run: |
-          cd libsignal
-          cargo +nightly build --release \
-            --target ${{ matrix.target }} \
-            --manifest-path rust/bridge/ffi/Cargo.toml
+      - name: Build locked archive and copy upstream header
+        working-directory: libsignal
         env:
-          MACOSX_DEPLOYMENT_TARGET: ${{ matrix.target == 'aarch64-apple-darwin' && '14.0' || '' }}
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: ${{ matrix.target == 'x86_64-unknown-linux-musl' && 'x86_64-linux-musl-gcc' || '' }}
-
-      - name: Generate header
-        if: matrix.gen_header
+          TARGET: ${{ matrix.target }}
+          PLATFORM: ${{ matrix.platform }}
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: x86_64-linux-musl-gcc
+          CXX_x86_64_unknown_linux_musl: g++
+          MACOSX_DEPLOYMENT_TARGET: '14.0'
         run: |
-          cd libsignal
-          cbindgen --profile release rust/bridge/ffi -o ../libsignal-ffi.h
-
-      - name: Copy artifact
-        run: cp libsignal/target/${{ matrix.target }}/release/libsignal_ffi.a ${{ matrix.artifact }}
-
-      - name: Upload binary
-        uses: actions/upload-artifact@v4
+          rustup toolchain install "$(cat rust-toolchain)" --profile minimal --target "$TARGET"
+          cargo build --locked --release --target "$TARGET" --manifest-path rust/bridge/ffi/Cargo.toml
+          mkdir ../dist
+          cp "target/$TARGET/release/libsignal_ffi.a" "../dist/libsignal_ffi-$PLATFORM.a"
+          cp swift/Sources/SignalFfi/signal_ffi.h "../dist/$PLATFORM.h"
+      - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.artifact }}
+          name: ${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
 
-      - name: Upload header
-        if: matrix.gen_header
-        uses: actions/upload-artifact@v4
-        with:
-          name: libsignal-ffi.h
-          path: libsignal-ffi.h
-
-  release:
+  package:
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
-
     steps:
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
         with:
-          path: artifacts
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
           merge-multiple: true
-
-      - name: Create release
-        uses: softprops/action-gh-release@v2
+      - name: Check release contents
+        working-directory: dist
+        run: |
+          cmp darwin-arm64.h linux-amd64.h
+          mv linux-amd64.h libsignal-ffi.h
+          rm darwin-arm64.h
+          for platform in darwin-arm64 linux-amd64; do
+            ar t "libsignal_ffi-$platform.a" > members
+            test -s members
+          done
+          rm members
+          sha256sum libsignal-ffi.h libsignal_ffi-*.a > SHA256SUMS
+      - uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ inputs.libsignal_version }}
-          name: libsignal ${{ inputs.libsignal_version }}
-          body: |
-            Pre-compiled libsignal FFI binaries for [signalapp/libsignal@${{ inputs.libsignal_version }}](https://github.com/signalapp/libsignal/releases/tag/${{ inputs.libsignal_version }}).
-
-            ## Assets
-            - `libsignal_ffi-darwin-arm64.a` — macOS ARM64
-            - `libsignal_ffi-linux-amd64.a` — Linux x86_64 (musl)
-            - `libsignal-ffi.h` — C header (platform-independent)
-          files: artifacts/*
+          name: release
+          path: dist/*
+      - name: Publish new release
+        if: inputs.publish && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          read -r tag commit < libsignal.lock
+          gh release create "$tag" dist/* --target "$GITHUB_SHA" --title "libsignal $tag" \
+            --notes "Static FFI archives built from https://github.com/signalapp/libsignal/commit/$commit"
