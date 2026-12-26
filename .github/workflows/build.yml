@@ -148,7 +148,7 @@ jobs:
           mkdir -p "$lib/$PLATFORM"
           cp "../dist/$PLATFORM.h" "$lib/libsignal-ffi.h"
           cp "../dist/libsignal_ffi-$PLATFORM.a" "$lib/$PLATFORM/libsignal_ffi.a"
-          make test TEST_FLAGS='-count=1 -vet=all'
+          make test TEST_FLAGS='-count=1 -vet=all -tags ffitrack'
           make signal-cli
           ./signal-cli --version
 

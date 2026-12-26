@@ -25,7 +25,8 @@ It needs no personal access token or model API key.
   an existing proposal. It rejects unexpected tag formats and changed
   upstream commits for the pinned release.
 - For a new tag, three read-only jobs build the pinned upstream commit,
-  verify object formats and run the signal-go tests and CLI build against
+  verify object formats and run the signal-go tests (including ffitrack
+  ownership checks) and CLI build against
   the candidate artifacts. All jobs use the same signal-go main commit.
 - A separate job with write access edits only libsignal.lock. It proposes
   a regular PR after all checks pass or a draft on failure. The PR links
