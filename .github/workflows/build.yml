@@ -1,7 +1,13 @@
 name: Build libsignal FFI
 on:
+  schedule:
+    - cron: '17 6 * * *'
   workflow_dispatch:
     inputs:
+      check_updates:
+        description: Check upstream and propose a new lock even if a run already exists
+        type: boolean
+        default: false
       publish:
         description: Create a GitHub Release after all platforms build
         type: boolean
@@ -10,9 +16,60 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: libsignal-archives
+  cancel-in-progress: false
+
 jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      commit: ${{ steps.version.outputs.commit }}
+      changed: ${{ steps.version.outputs.changed }}
+      build: ${{ steps.plan.outputs.build }}
+      consumer: ${{ steps.plan.outputs.consumer }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest -v
+      - id: version
+        env:
+          CHECK: ${{ github.event_name == 'schedule' || inputs.check_updates }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          if [[ "$CHECK" = true ]]; then
+            [[ "$PUBLISH" != true ]] || { echo "Review and merge the new lock before publishing"; exit 1; }
+            python3 check_update.py | tee -a "$GITHUB_OUTPUT"
+          else
+            python3 check_update.py --locked | tee -a "$GITHUB_OUTPUT"
+          fi
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          CHANGED: ${{ steps.version.outputs.changed }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" = schedule ]]; then
+            [[ "$CHANGED" = true ]] || exit 0
+            prior=$(gh pr list --state all --head "updates/$TAG" --base main --limit 1 --json number --jq length)
+            [[ "$prior" = 0 ]] || exit 0
+          fi
+          sha=$(gh api repos/gwillem/signal-go/commits/main --jq .sha)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "consumer=$sha" >> "$GITHUB_OUTPUT"
+          echo "build=true" >> "$GITHUB_OUTPUT"
+          echo "Testing $TAG against gwillem/signal-go@$sha" >> "$GITHUB_STEP_SUMMARY"
+
   build:
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: macos-15
@@ -29,9 +86,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: gwillem/signal-go
+          ref: ${{ needs.resolve.outputs.consumer }}
+          path: consumer
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+          cache: false
       - name: Fetch and verify upstream release
+        env:
+          tag: ${{ needs.resolve.outputs.tag }}
+          commit: ${{ needs.resolve.outputs.commit }}
         run: |
-          read -r tag commit < libsignal.lock
           git clone --depth 1 --branch "$tag" https://github.com/signalapp/libsignal.git
           test "$(git -C libsignal rev-parse HEAD)" = "$commit"
       - name: Install Linux dependencies
@@ -47,6 +116,7 @@ jobs:
       - name: Build locked archive and copy upstream header
         working-directory: libsignal
         env:
+          CARGO_BUILD_JOBS: "2"
           TARGET: ${{ matrix.target }}
           PLATFORM: ${{ matrix.platform }}
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: x86_64-linux-musl-gcc
@@ -67,11 +137,24 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+      - name: Test candidate against signal-go
+        working-directory: consumer
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          MACOSX_DEPLOYMENT_TARGET: '14.0'
+        run: |
+          test "$(go env GOOS)-$(go env GOARCH)" = "$PLATFORM"
+          lib=internal/libsignal/lib
+          mkdir -p "$lib/$PLATFORM"
+          cp "../dist/$PLATFORM.h" "$lib/libsignal-ffi.h"
+          cp "../dist/libsignal_ffi-$PLATFORM.a" "$lib/$PLATFORM/libsignal_ffi.a"
+          make test TEST_FLAGS='-count=1 -vet=all'
+          make signal-cli
+          ./signal-cli --version
+
   package:
-    needs: build
+    needs: [resolve, build]
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -97,11 +180,76 @@ jobs:
         with:
           name: release
           path: dist/*
+  publish:
+    needs: [resolve, package]
+    if: inputs.publish && !inputs.check_updates && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: dist
       - name: Publish new release
-        if: inputs.publish && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           read -r tag commit < libsignal.lock
+          (cd dist && sha256sum -c SHA256SUMS)
           gh release create "$tag" dist/* --target "$GITHUB_SHA" --title "libsignal $tag" \
             --notes "Static FFI archives built from https://github.com/signalapp/libsignal/commit/$commit"
+
+  propose:
+    needs: [resolve, build, package]
+    if: >-
+      always() && !cancelled() && github.ref == 'refs/heads/main' &&
+      needs.resolve.result == 'success' && needs.resolve.outputs.changed == 'true' &&
+      needs.resolve.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Propose the reviewed source pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
+          CONSUMER: ${{ needs.resolve.outputs.consumer }}
+          RESULT: ${{ needs.package.result }}
+        run: |
+          branch="updates/$TAG"
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          args=()
+          status="All three native builds and signal-go tests passed."
+          if [[ "$RESULT" != success ]]; then
+            args+=(--draft)
+            status="Build or compatibility checks failed. Inspect the failed jobs and use the update-libsignal-bin skill in signal-go before merging."
+          fi
+          body="$status
+
+          [Upstream release](https://github.com/signalapp/libsignal/releases/tag/$TAG) at $COMMIT
+          [Build and test logs]($run_url) against gwillem/signal-go@$CONSUMER
+
+          Review the upstream changes and the corresponding signal-go pin. Publishing remains a separate manual action."
+          printf '%s %s\n' "$TAG" "$COMMIT" > libsignal.lock
+          git switch -c "$branch"
+          git add libsignal.lock
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Update libsignal to $TAG"
+          if git ls-remote --exit-code origin "refs/heads/$branch" >/dev/null; then
+            git fetch --depth=1 origin "refs/heads/$branch"
+            git diff --exit-code FETCH_HEAD HEAD -- libsignal.lock
+          else
+            git push origin "HEAD:refs/heads/$branch"
+          fi
+          number=$(gh pr list --head "$branch" --base main --json number --jq '.[0].number // empty')
+          if [[ -n "$number" ]]; then
+            gh pr comment "$number" --body "$body"
+          else
+            gh pr create --head "$branch" --base main --title "Update libsignal to $TAG" --body "$body" "${args[@]}"
+          fi
