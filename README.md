@@ -6,8 +6,11 @@ Static [libsignal](https://github.com/signalapp/libsignal) FFI archives for
 
 Each new release contains the upstream C header `libsignal-ffi.h`,
 `libsignal_ffi-darwin-arm64.a` (macOS 14+), `libsignal_ffi-linux-amd64.a`
-(musl),
-`libsignal_ffi-linux-arm64.a` (GNU/Linux, glibc), and `SHA256SUMS`. Consumers can use `make deps-download` in signal-go.
+(musl), `libsignal_ffi-linux-arm64.a` (GNU/Linux, glibc), and `SHA256SUMS`. Consumers can use `make deps-download` in signal-go.
+
+The build checks every archive member with llvm-readobj. To repeat a check
+locally, run `./verify-archive.sh linux-arm64 dist/libsignal_ffi-linux-arm64.a`.
+Set LLVM_READOBJ if your distribution uses a versioned executable.
 
 ## Release procedure
 

@@ -59,6 +59,7 @@ jobs:
           llvm-objcopy --remove-section=.llvmbc --remove-section=.llvmcmd \
             --remove-section=__LLVM,__bitcode --remove-section=__LLVM,__cmdline \
             "target/$TARGET/release/libsignal_ffi.a" "../dist/libsignal_ffi-$PLATFORM.a"
+          ../verify-archive.sh "$PLATFORM" "../dist/libsignal_ffi-$PLATFORM.a"
           cp swift/Sources/SignalFfi/signal_ffi.h "../dist/$PLATFORM.h"
       - uses: actions/upload-artifact@v4
         with:
