@@ -38,10 +38,12 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y musl-tools protobuf-compiler libprotobuf-dev libclang-dev
+          sudo apt-get install -y musl-tools protobuf-compiler libprotobuf-dev libclang-dev llvm
       - name: Install macOS dependencies
         if: runner.os == 'macOS'
-        run: brew install protobuf
+        run: |
+          brew install protobuf llvm
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
       - name: Build locked archive and copy upstream header
         working-directory: libsignal
         env:
@@ -54,7 +56,9 @@ jobs:
           rustup toolchain install "$(cat rust-toolchain)" --profile minimal --target "$TARGET"
           cargo build --locked --release --target "$TARGET" --manifest-path rust/bridge/ffi/Cargo.toml
           mkdir ../dist
-          cp "target/$TARGET/release/libsignal_ffi.a" "../dist/libsignal_ffi-$PLATFORM.a"
+          llvm-objcopy --remove-section=.llvmbc --remove-section=.llvmcmd \
+            --remove-section=__LLVM,__bitcode --remove-section=__LLVM,__cmdline \
+            "target/$TARGET/release/libsignal_ffi.a" "../dist/libsignal_ffi-$PLATFORM.a"
           cp swift/Sources/SignalFfi/signal_ffi.h "../dist/$PLATFORM.h"
       - uses: actions/upload-artifact@v4
         with:
