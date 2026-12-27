@@ -1,5 +1,8 @@
 name: Build libsignal FFI
 on:
+  push:
+    branches: [main]
+    paths: [libsignal.lock]
   schedule:
     - cron: '17 6 * * *'
   workflow_dispatch:
@@ -17,7 +20,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: libsignal-archives
+  # A scheduled check must not replace a pending release run.
+  group: libsignal-${{ (github.event_name == 'push' || inputs.publish) && github.sha || 'checks' }}
   cancel-in-progress: false
 
 jobs:
@@ -182,7 +186,10 @@ jobs:
           path: dist/*
   publish:
     needs: [resolve, package]
-    if: inputs.publish && !inputs.check_updates && github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish && !inputs.check_updates))
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -198,10 +205,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          read -r tag commit < libsignal.lock
-          (cd dist && sha256sum -c SHA256SUMS)
-          gh release create "$tag" dist/* --target "$GITHUB_SHA" --title "libsignal $tag" \
-            --notes "Static FFI archives built from https://github.com/signalapp/libsignal/commit/$commit"
+          ./publish.sh dist
 
   propose:
     needs: [resolve, build, package]
@@ -236,7 +240,7 @@ jobs:
           [Upstream release](https://github.com/signalapp/libsignal/releases/tag/$TAG) at $COMMIT
           [Build and test logs]($run_url) against gwillem/signal-go@$CONSUMER
 
-          Review the upstream changes and the corresponding signal-go pin. Publishing remains a separate manual action."
+          Review the upstream changes and the corresponding signal-go pin. Merging this lock update into main rebuilds all targets and publishes the release on success."
           printf '%s %s\n' "$TAG" "$COMMIT" > libsignal.lock
           git switch -c "$branch"
           git add libsignal.lock
