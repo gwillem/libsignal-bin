@@ -15,9 +15,8 @@ Set LLVM_READOBJ if your distribution uses a versioned executable.
 ## Automated checks
 
 The workflow checks the latest stable signalapp/libsignal release daily
-at 06:17 UTC once installed on main. First push the matching signal-go
-build and test targets to its main branch. In the libsignal-bin repository
-enable **Settings → Actions → General → Allow GitHub Actions to create and
+at 06:17 UTC. The update job needs permission to open PRs. In the
+libsignal-bin repository enable **Settings → Actions → General → Allow GitHub Actions to create and
 approve pull requests**. The workflow never approves or merges a PR.
 It needs no personal access token or model API key.
 
@@ -26,12 +25,11 @@ It needs no personal access token or model API key.
   upstream commits for the pinned release.
 - For a new tag, three read-only jobs build the pinned upstream commit,
   verify object formats and run the signal-go tests (including ffitrack
-  ownership checks) and CLI build against
-  the candidate artifacts. All jobs use the same signal-go main commit.
+  ownership checks) and CLI build against the candidate artifacts. All jobs use the same signal-go main commit.
 - A separate job with write access edits only libsignal.lock. It proposes
   a regular PR after all checks pass or a draft on failure. The PR links
-  the build log and records both commits. Only a manual dispatch from
-  main with publish enabled can create a release.
+  the build log and records both commits. Review the results before merging.
+  A change to libsignal.lock on main triggers publication.
 - For failures, inspect the first failed step. Retry infrastructure failures.
   For an API or ABI change, use signal-go's update-libsignal-bin skill to
   port the bindings and add regression tests. Once the Go changes are on
@@ -45,24 +43,37 @@ does not edit the lock. To manually repeat the check on GitHub use
 inputs off for a build of the current lock. A manual update check can
 reopen the proposal process for a previously closed version.
 
-## Release procedure
+## Automatic releases
 
-1. Update the lock file and test the same source revision with signal-go.
-   See the signal-go repository skill `update-libsignal-bin`.
-2. Push the reviewed commit to main. Run the workflow without publishing.
-   Inspect the new run ID and download its packaged artifact into an empty directory.
+Merging a lock change into main starts a fresh build of that revision.
+The release job waits for all three platforms and the packaging checks.
+It verifies the current main lock, the tag's availability and the checksums
+for exactly three archives and one header. It publishes these files and
+SHA256SUMS under the upstream version. A superseded lock or existing tag
+skips publication. A failed build never publishes. Scheduled checks,
+ordinary pushes that leave the lock unchanged and default manual builds
+cannot publish a release.
 
-   ```sh
-   gh workflow run build.yml --ref main
-   gh run list --workflow build.yml --event workflow_dispatch
-   gh run watch "$RUN_ID" --exit-status
-   gh run download "$RUN_ID" -n release -D dist
-   (cd dist && sha256sum -c SHA256SUMS)
-   ```
+After a release, update the signal-go submodule and Makefile together.
+Run `make deps-download` and `make test TEST_FLAGS=-count=1` there. See the
+[upgrade skill](https://github.com/gwillem/signal-go/blob/main/.agents/skills/update-libsignal-bin/SKILL.md)
+for binding changes and verification.
 
-3. After testing the artifacts and confirming authorization to publish, verify
-   that main still points to the tested commit and that the release is absent.
-   Run `gh workflow run build.yml --ref main -f publish=true`. Watch that run
-   by ID. Verify all five assets with `gh release view "$(cut -d' ' -f1 libsignal.lock)"`.
-   The workflow creates a new release and will fail on an existing release.
-4. Verify the published download and tests in signal-go before distributing it.
+## Manual builds and recovery
+
+To inspect an unpublished version, run a build-only dispatch and download
+its artifact into an empty directory. Match the run to the reviewed SHA.
+
+```sh
+gh workflow run build.yml --ref main
+gh run list --workflow build.yml --event workflow_dispatch
+gh run watch "$RUN_ID" --exit-status
+gh run download "$RUN_ID" -n release -D dist
+(cd dist && sha256sum -c SHA256SUMS)
+```
+
+For an approved first release or recovery after a failed build, check that
+the tag is absent and the lock is still current. Run
+`gh workflow run build.yml --ref main -f publish=true`. This repeats the
+full build and release checks. Inspect an existing tag or draft manually
+before attempting recovery. The workflow never overwrites a tag.
